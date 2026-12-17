@@ -5,12 +5,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
-import android.telephony.CellInfoLte
-import android.telephony.CellInfoNr
-import android.telephony.CellSignalStrengthNr
-import android.telephony.SubscriptionManager
-import android.telephony.TelephonyManager
+import android.telephony.*
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -20,6 +17,13 @@ import com.github.mikephil.charting.data.Entry
 import com.github.mikephil.charting.data.LineData
 import com.github.mikephil.charting.data.LineDataSet
 import kotlinx.coroutines.*
+
+data class CellDetails(
+    val dbm: Int = -140,
+    val type: String = "N/A",
+    val band: String = "-",
+    val cid: String = "-"
+)
 
 class MainActivity : AppCompatActivity() {
 
@@ -36,9 +40,9 @@ class MainActivity : AppCompatActivity() {
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
+            setPadding(24, 24, 24, 24)
         }
-        infoText = TextView(this).apply { textSize = 14f }
+        infoText = TextView(this).apply { textSize = 13f }
         chart = LineChart(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -70,31 +74,29 @@ class MainActivity : AppCompatActivity() {
                 val hasPhone = ActivityCompat.checkSelfPermission(this@MainActivity, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
 
                 if (hasLoc && hasPhone) {
-                    // 1. Wi-Fi
                     val wifiRssi = wifiManager.connectionInfo.rssi
                     val wifiFreq = wifiManager.connectionInfo.frequency
 
-                    // 2. Получаем список активных SIM-карт, отсортированный по слотам (0 и 1)
                     val subs = subscriptionManager.activeSubscriptionInfoList?.sortedBy { it.simSlotIndex } ?: emptyList()
 
-                    var sim1Text = "SIM1: нет"
-                    var sim2Text = "SIM2: нет"
+                    var sim1Line = "SIM1: нет"
+                    var sim2Line = "SIM2: нет"
 
                     if (subs.isNotEmpty()) {
                         val sub1 = subs[0]
-                        val rsrp1 = getSignalDbm(baseTelephony.createForSubscriptionId(sub1.subscriptionId))
-                        sim1Text = "SIM1 (${sub1.carrierName}): $rsrp1 dBm"
-                        if (rsrp1 > -140) sim1Entries.add(Entry(timeSec, rsrp1.toFloat()))
+                        val d1 = getCellDetails(baseTelephony.createForSubscriptionId(sub1.subscriptionId))
+                        sim1Line = "SIM1 (${sub1.carrierName}): ${d1.dbm} dBm | ${d1.type} | Band: ${d1.band} | CID: ${d1.cid}"
+                        if (d1.dbm > -140) sim1Entries.add(Entry(timeSec, d1.dbm.toFloat()))
                     }
 
                     if (subs.size > 1) {
                         val sub2 = subs[1]
-                        val rsrp2 = getSignalDbm(baseTelephony.createForSubscriptionId(sub2.subscriptionId))
-                        sim2Text = "SIM2 (${sub2.carrierName}): $rsrp2 dBm"
-                        if (rsrp2 > -140) sim2Entries.add(Entry(timeSec, rsrp2.toFloat()))
+                        val d2 = getCellDetails(baseTelephony.createForSubscriptionId(sub2.subscriptionId))
+                        sim2Line = "SIM2 (${sub2.carrierName}): ${d2.dbm} dBm | ${d2.type} | Band: ${d2.band} | CID: ${d2.cid}"
+                        if (d2.dbm > -140) sim2Entries.add(Entry(timeSec, d2.dbm.toFloat()))
                     }
 
-                    infoText.text = "Wi-Fi: $wifiRssi dBm ($wifiFreq MHz)\n$sim1Text  |  $sim2Text"
+                    infoText.text = "Wi-Fi: $wifiRssi dBm ($wifiFreq MHz)\n$sim1Line\n$sim2Line"
 
                     if (wifiRssi > -127) wifiEntries.add(Entry(timeSec, wifiRssi.toFloat()))
 
@@ -108,29 +110,92 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Извлекаем уровень сигнала для LTE или 5G (NR)
-    private fun getSignalDbm(tm: TelephonyManager): Int {
-        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return -140
-        
-        // Сначала пробуем современный API signalStrength (работает для обеих SIM без root)
-        val signalStrength = tm.signalStrength
-        val cellStrengths = signalStrength?.cellSignalStrengths
-        if (!cellStrengths.isNullOrEmpty()) {
-            val dbm = cellStrengths.first().dbm
-            if (dbm != Int.MAX_VALUE && dbm < 0) return dbm
+    private fun getCellDetails(tm: TelephonyManager): CellDetails {
+        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            return CellDetails()
         }
 
-        // Резервный способ через allCellInfo
-        val cellInfos = tm.allCellInfo ?: return -140
-        val lte = cellInfos.filterIsInstance<CellInfoLte>().firstOrNull { it.isRegistered }
-        if (lte != null) return lte.cellSignalStrength.rsrp
+        val cellInfos = tm.allCellInfo ?: emptyList()
 
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+        // 1. Проверка 5G (NR)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val nr = cellInfos.filterIsInstance<CellInfoNr>().firstOrNull { it.isRegistered }
-            if (nr != null) return (nr.cellSignalStrength as CellSignalStrengthNr).ssRsrp
+            if (nr != null) {
+                val id = nr.cellIdentity as CellIdentityNr
+                val ss = nr.cellSignalStrength as CellSignalStrengthNr
+                val dbm = if (ss.ssRsrp != CellInfo.UNAVAILABLE) ss.ssRsrp else -140
+                val cid = if (id.nci != CellInfo.UNAVAILABLE_LONG) id.nci.toString() else "-"
+                val band = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && id.bands.isNotEmpty()) {
+                    "n" + id.bands.joinToString(",")
+                } else {
+                    earfcnToNrBand(id.nrarfcn)
+                }
+                return CellDetails(dbm, "5G NR", band, cid)
+            }
         }
 
-        return -140
+        // 2. Проверка 4G (LTE)
+        val lte = cellInfos.filterIsInstance<CellInfoLte>().firstOrNull { it.isRegistered }
+        if (lte != null) {
+            val id = lte.cellIdentity
+            val dbm = lte.cellSignalStrength.rsrp
+            val cid = if (id.ci != CellInfo.UNAVAILABLE) id.ci.toString() else "-"
+            val band = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && id.bands.isNotEmpty()) {
+                "B" + id.bands.joinToString(",")
+            } else {
+                earfcnToLteBand(id.earfcn)
+            }
+            return CellDetails(dbm, "LTE", band, cid)
+        }
+
+        // 3. Проверка 3G (WCDMA)
+        val wcdma = cellInfos.filterIsInstance<CellInfoWcdma>().firstOrNull { it.isRegistered }
+        if (wcdma != null) {
+            val id = wcdma.cellIdentity
+            val dbm = wcdma.cellSignalStrength.dbm
+            val cid = if (id.cid != CellInfo.UNAVAILABLE) id.cid.toString() else "-"
+            return CellDetails(dbm, "3G", "UARFCN:${id.uarfcn}", cid)
+        }
+
+        // 4. Проверка 2G (GSM)
+        val gsm = cellInfos.filterIsInstance<CellInfoGsm>().firstOrNull { it.isRegistered }
+        if (gsm != null) {
+            val id = gsm.cellIdentity
+            val dbm = gsm.cellSignalStrength.dbm
+            val cid = if (id.cid != CellInfo.UNAVAILABLE) id.cid.toString() else "-"
+            return CellDetails(dbm, "2G", "ARFCN:${id.arfcn}", cid)
+        }
+
+        // Резерв, если модем скрывает детали соты для второй SIM, но отдаёт уровень сигнала
+        val fallbackDbm = tm.signalStrength?.cellSignalStrengths?.firstOrNull()?.dbm ?: -140
+        return CellDetails(if (fallbackDbm < 0) fallbackDbm else -140, "Cell", "-", "-")
+    }
+
+    // Расчёт популярных европейских/СНГ LTE Band по EARFCN
+    private fun earfcnToLteBand(earfcn: Int): String {
+        return when (earfcn) {
+            in 0..599 -> "B1 (2100)"
+            in 1200..1949 -> "B3 (1800)"
+            in 2750..3449 -> "B7 (2600)"
+            in 3450..3799 -> "B8 (900)"
+            in 6150..6449 -> "B20 (800)"
+            in 9210..9659 -> "B28 (700)"
+            in 37750..38249 -> "B38 (2600 TDD)"
+            in 38650..39649 -> "B40 (2300 TDD)"
+            else -> if (earfcn > 0) "EARFCN:$earfcn" else "-"
+        }
+    }
+
+    // Расчёт популярных 5G Band по NR-ARFCN
+    private fun earfcnToNrBand(nrarfcn: Int): String {
+        return when (nrarfcn) {
+            in 422000..434000 -> "n1"
+            in 361000..376000 -> "n3"
+            in 524000..538000 -> "n7"
+            in 151600..160600 -> "n28"
+            in 620000..653333 -> "n78 (3500)"
+            else -> if (nrarfcn > 0) "NR:$nrarfcn" else "-"
+        }
     }
 
     private fun updateChart() {
