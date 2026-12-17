@@ -22,7 +22,7 @@ data class CellDetails(
     val dbm: Int = -140,
     val type: String = "N/A",
     val band: String = "-",
-    val cid: String = "-"
+    val cellIdInfo: String = "-"
 )
 
 class MainActivity : AppCompatActivity() {
@@ -85,14 +85,14 @@ class MainActivity : AppCompatActivity() {
                     if (subs.isNotEmpty()) {
                         val sub1 = subs[0]
                         val d1 = getCellDetails(baseTelephony.createForSubscriptionId(sub1.subscriptionId), sub1, 0)
-                        sim1Line = "SIM1 (${sub1.carrierName}): ${d1.dbm} dBm | ${d1.type} | Band: ${d1.band} | CID: ${d1.cid}"
+                        sim1Line = "SIM1 (${sub1.carrierName}): ${d1.dbm} dBm | ${d1.type} | ${d1.band} | ${d1.cellIdInfo}"
                         if (d1.dbm > -140) sim1Entries.add(Entry(timeSec, d1.dbm.toFloat()))
                     }
 
                     if (subs.size > 1) {
                         val sub2 = subs[1]
                         val d2 = getCellDetails(baseTelephony.createForSubscriptionId(sub2.subscriptionId), sub2, 1)
-                        sim2Line = "SIM2 (${sub2.carrierName}): ${d2.dbm} dBm | ${d2.type} | Band: ${d2.band} | CID: ${d2.cid}"
+                        sim2Line = "SIM2 (${sub2.carrierName}): ${d2.dbm} dBm | ${d2.type} | ${d2.band} | ${d2.cellIdInfo}"
                         if (d2.dbm > -140) sim2Entries.add(Entry(timeSec, d2.dbm.toFloat()))
                     }
 
@@ -137,38 +137,53 @@ class MainActivity : AppCompatActivity() {
                 val id = cell.cellIdentity as CellIdentityNr
                 val ss = cell.cellSignalStrength as CellSignalStrengthNr
                 val dbm = isolatedDbm ?: if (ss.ssRsrp != CellInfo.UNAVAILABLE) ss.ssRsrp else -140
-                val cid = if (id.nci != CellInfo.UNAVAILABLE_LONG) id.nci.toString() else "-"
+                val nci = id.nci
+                val idStr = if (nci != CellInfo.UNAVAILABLE_LONG) {
+                    val gnb = nci shr 14
+                    val cid = nci and 0x3FFF
+                    "gNB:$gnb-$cid (NCI:$nci)"
+                } else "-"
                 val band = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && id.bands.isNotEmpty()) {
                     id.bands.joinToString(",") { formatNrBandNumber(it) }
                 } else {
                     nrarfcnToNrBand(id.nrarfcn)
                 }
-                return CellDetails(dbm, "5G NR", band, cid)
+                return CellDetails(dbm, "5G NR", band, idStr)
             }
 
             if (cell is CellInfoLte) {
                 val id = cell.cellIdentity
                 val dbm = isolatedDbm ?: cell.cellSignalStrength.rsrp
-                val cid = if (id.ci != CellInfo.UNAVAILABLE) id.ci.toString() else "-"
+                val eci = id.ci
+                val idStr = if (eci != CellInfo.UNAVAILABLE) {
+                    val enb = eci shr 8
+                    val cid = eci and 0xFF
+                    "eNB:$enb-$cid (CI:$eci)"
+                } else "-"
                 val band = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && id.bands.isNotEmpty()) {
                     id.bands.joinToString(",") { formatLteBandNumber(it) }
                 } else {
                     earfcnToLteBand(id.earfcn)
                 }
-                return CellDetails(dbm, "LTE", band, cid)
+                return CellDetails(dbm, "LTE", band, idStr)
             }
 
             if (cell is CellInfoWcdma) {
                 val id = cell.cellIdentity
                 val dbm = isolatedDbm ?: cell.cellSignalStrength.dbm
-                val cid = if (id.cid != CellInfo.UNAVAILABLE) id.cid.toString() else "-"
-                return CellDetails(dbm, "3G", uarfcnTo3gBand(id.uarfcn), cid)
+                val uc = id.cid
+                val idStr = if (uc != CellInfo.UNAVAILABLE) {
+                    val rnc = uc shr 16
+                    val cid = uc and 0xFFFF
+                    "RNC:$rnc-$cid (CI:$uc)"
+                } else "-"
+                return CellDetails(dbm, "3G", uarfcnTo3gBand(id.uarfcn), idStr)
             }
 
             if (cell is CellInfoGsm) {
                 val id = cell.cellIdentity
                 val dbm = isolatedDbm ?: cell.cellSignalStrength.dbm
-                val cid = if (id.cid != CellInfo.UNAVAILABLE) id.cid.toString() else "-"
+                val cid = if (id.cid != CellInfo.UNAVAILABLE) "CID:${id.cid}" else "-"
                 return CellDetails(dbm, "2G", arfcnTo2gBand(id.arfcn), cid)
             }
         }
@@ -216,7 +231,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Форматирование номера LTE Band с частотой в скобках
     private fun formatLteBandNumber(band: Int): String {
         return when (band) {
             1 -> "B1 (2100)"
@@ -232,7 +246,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // 4G LTE: EARFCN -> Band
     private fun earfcnToLteBand(earfcn: Int): String {
         return when (earfcn) {
             in 0..599 -> "B1 (2100)"
@@ -248,7 +261,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Форматирование номера 5G NR Band с частотой
     private fun formatNrBandNumber(band: Int): String {
         return when (band) {
             1 -> "n1 (2100)"
@@ -262,7 +274,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // 5G NR: NR-ARFCN -> Band
     private fun nrarfcnToNrBand(nrarfcn: Int): String {
         return when (nrarfcn) {
             in 422000..434000 -> "n1 (2100)"
@@ -276,7 +287,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // 3G UMTS/WCDMA: UARFCN -> Band
     private fun uarfcnTo3gBand(uarfcn: Int): String {
         return when (uarfcn) {
             in 10562..10838 -> "B1 (2100)"
@@ -285,7 +295,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // 2G GSM: ARFCN -> Band
     private fun arfcnTo2gBand(arfcn: Int): String {
         return when (arfcn) {
             in 0..124, in 955..1023 -> "GSM-900"
