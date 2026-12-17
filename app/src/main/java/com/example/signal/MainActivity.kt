@@ -4,10 +4,13 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.location.LocationManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.telephony.*
+import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -29,6 +32,10 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var chart: LineChart
     private lateinit var infoText: TextView
+    private lateinit var cbWifi: CheckBox
+    private lateinit var cbSim1: CheckBox
+    private lateinit var cbSim2: CheckBox
+
     private val wifiEntries = ArrayList<Entry>()
     private val sim1Entries = ArrayList<Entry>()
     private val sim2Entries = ArrayList<Entry>()
@@ -42,7 +49,50 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 24, 24, 24)
         }
+
         infoText = TextView(this).apply { textSize = 13f }
+
+        // Панель управления: чекбоксы линий и кнопка сброса
+        val controlsLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 8, 0, 8)
+        }
+
+        cbWifi = CheckBox(this).apply {
+            text = "Wi-Fi"
+            setTextColor(Color.BLUE)
+            isChecked = true
+            setOnCheckedChangeListener { _, _ -> updateChart() }
+        }
+        cbSim1 = CheckBox(this).apply {
+            text = "SIM 1"
+            setTextColor(Color.RED)
+            isChecked = true
+            setOnCheckedChangeListener { _, _ -> updateChart() }
+        }
+        cbSim2 = CheckBox(this).apply {
+            text = "SIM 2"
+            setTextColor(Color.parseColor("#008000"))
+            isChecked = true
+            setOnCheckedChangeListener { _, _ -> updateChart() }
+        }
+        val btnClear = Button(this).apply {
+            text = "Сброс"
+            setOnClickListener {
+                wifiEntries.clear()
+                sim1Entries.clear()
+                sim2Entries.clear()
+                timeSec = 0f
+                chart.clear()
+                chart.invalidate()
+            }
+        }
+
+        controlsLayout.addView(cbWifi)
+        controlsLayout.addView(cbSim1)
+        controlsLayout.addView(cbSim2)
+        controlsLayout.addView(btnClear)
+
         chart = LineChart(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -50,7 +100,9 @@ class MainActivity : AppCompatActivity() {
             )
             description.text = "Сигнал (dBm): ближе к 0 — лучше"
         }
+
         layout.addView(infoText)
+        layout.addView(controlsLayout)
         layout.addView(chart)
         setContentView(layout)
 
@@ -63,6 +115,15 @@ class MainActivity : AppCompatActivity() {
         startMonitoring()
     }
 
+    private fun isLocationEnabled(): Boolean {
+        val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lm.isLocationEnabled
+        } else {
+            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        }
+    }
+
     private fun startMonitoring() {
         val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         val baseTelephony = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
@@ -70,10 +131,11 @@ class MainActivity : AppCompatActivity() {
 
         scope.launch {
             while (isActive) {
-                val hasLoc = ActivityCompat.checkSelfPermission(this@MainActivity, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 val hasPhone = ActivityCompat.checkSelfPermission(this@MainActivity, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+                val hasLocPerm = ActivityCompat.checkSelfPermission(this@MainActivity, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                val locOn = isLocationEnabled()
 
-                if (hasLoc && hasPhone) {
+                if (hasPhone) {
                     val wifiRssi = wifiManager.connectionInfo.rssi
                     val wifiFreq = wifiManager.connectionInfo.frequency
 
@@ -84,14 +146,14 @@ class MainActivity : AppCompatActivity() {
 
                     if (subs.isNotEmpty()) {
                         val sub1 = subs[0]
-                        val d1 = getCellDetails(baseTelephony.createForSubscriptionId(sub1.subscriptionId), sub1, 0)
+                        val d1 = getCellDetails(baseTelephony.createForSubscriptionId(sub1.subscriptionId), sub1, 0, hasLocPerm && locOn)
                         sim1Line = "SIM1 (${sub1.carrierName}): ${d1.dbm} dBm | ${d1.type} | ${d1.band} | ${d1.cellIdInfo}"
                         if (d1.dbm > -140) sim1Entries.add(Entry(timeSec, d1.dbm.toFloat()))
                     }
 
                     if (subs.size > 1) {
                         val sub2 = subs[1]
-                        val d2 = getCellDetails(baseTelephony.createForSubscriptionId(sub2.subscriptionId), sub2, 1)
+                        val d2 = getCellDetails(baseTelephony.createForSubscriptionId(sub2.subscriptionId), sub2, 1, hasLocPerm && locOn)
                         sim2Line = "SIM2 (${sub2.carrierName}): ${d2.dbm} dBm | ${d2.type} | ${d2.band} | ${d2.cellIdInfo}"
                         if (d2.dbm > -140) sim2Entries.add(Entry(timeSec, d2.dbm.toFloat()))
                     }
@@ -103,20 +165,30 @@ class MainActivity : AppCompatActivity() {
                     updateChart()
                     timeSec += 1f
                 } else {
-                    infoText.text = "Выдайте разрешения на геолокацию и телефон!"
+                    infoText.text = "Выдайте разрешение на доступ к телефону!"
                 }
                 delay(1000)
             }
         }
     }
 
-    private fun getCellDetails(tm: TelephonyManager, sub: SubscriptionInfo, slotIdx: Int): CellDetails {
-        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            return CellDetails()
+    private fun getCellDetails(tm: TelephonyManager, sub: SubscriptionInfo, slotIdx: Int, canReadCellIdentity: Boolean): CellDetails {
+        val isolatedDbm = tm.signalStrength?.cellSignalStrengths?.firstOrNull()?.dbm?.takeIf { it < 0 }
+        val netType = if (ActivityCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+            networkTypeToString(tm.dataNetworkType)
+        } else {
+            "Cell"
         }
 
-        val isolatedDbm = tm.signalStrength?.cellSignalStrengths?.firstOrNull()?.dbm?.takeIf { it < 0 }
-        val registeredCells = tm.allCellInfo?.filter { it.isRegistered } ?: emptyList()
+        if (!canReadCellIdentity) {
+            return CellDetails(isolatedDbm ?: -140, netType, "-", "-")
+        }
+
+        val registeredCells = try {
+            tm.allCellInfo?.filter { it.isRegistered } ?: emptyList()
+        } catch (e: SecurityException) {
+            emptyList()
+        }
 
         val targetMcc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) sub.mccString else sub.mcc.toString()
         val targetMnc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) sub.mncString else sub.mnc.toString()
@@ -188,11 +260,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val netType = if (ActivityCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
-            networkTypeToString(tm.dataNetworkType)
-        } else {
-            "Cell"
-        }
         return CellDetails(isolatedDbm ?: -140, netType, "-", "-")
     }
 
@@ -307,23 +374,23 @@ class MainActivity : AppCompatActivity() {
     private fun updateChart() {
         val sets = ArrayList<LineDataSet>()
 
-        if (wifiEntries.isNotEmpty()) {
+        if (cbWifi.isChecked && wifiEntries.isNotEmpty()) {
             sets.add(LineDataSet(wifiEntries, "Wi-Fi").apply {
                 color = Color.BLUE
                 setDrawCircles(false)
                 lineWidth = 2f
             })
         }
-        if (sim1Entries.isNotEmpty()) {
+        if (cbSim1.isChecked && sim1Entries.isNotEmpty()) {
             sets.add(LineDataSet(sim1Entries, "SIM 1").apply {
                 color = Color.RED
                 setDrawCircles(false)
                 lineWidth = 2f
             })
         }
-        if (sim2Entries.isNotEmpty()) {
+        if (cbSim2.isChecked && sim2Entries.isNotEmpty()) {
             sets.add(LineDataSet(sim2Entries, "SIM 2").apply {
-                color = Color.GREEN
+                color = Color.parseColor("#008000")
                 setDrawCircles(false)
                 lineWidth = 2f
             })
@@ -332,6 +399,9 @@ class MainActivity : AppCompatActivity() {
         if (sets.isNotEmpty()) {
             chart.data = LineData(sets.toList())
             chart.notifyDataSetChanged()
+            chart.invalidate()
+        } else {
+            chart.clear()
             chart.invalidate()
         }
     }
