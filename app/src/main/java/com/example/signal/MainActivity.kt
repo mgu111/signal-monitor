@@ -115,13 +115,9 @@ class MainActivity : AppCompatActivity() {
             return CellDetails()
         }
 
-        // 1. Точный уровень сигнала для конкретной SIM берём из signalStrength
         val isolatedDbm = tm.signalStrength?.cellSignalStrengths?.firstOrNull()?.dbm?.takeIf { it < 0 }
-
-        // 2. Получаем все зарегистрированные соты в системе
         val registeredCells = tm.allCellInfo?.filter { it.isRegistered } ?: emptyList()
 
-        // Фильтруем соты по MCC и MNC конкретной SIM-карты
         val targetMcc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) sub.mccString else sub.mcc.toString()
         val targetMnc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) sub.mncString else sub.mnc.toString()
 
@@ -130,14 +126,12 @@ class MainActivity : AppCompatActivity() {
             mcc == targetMcc && (mnc == targetMnc || mnc?.trimStart('0') == targetMnc?.trimStart('0'))
         }
 
-        // Если обе SIM одного оператора — берём по индексу слота, иначе — отфильтрованную соту
         val cell = if (matchingCells.size > 1 && slotIdx < matchingCells.size) {
             matchingCells[slotIdx]
         } else {
             matchingCells.firstOrNull()
         }
 
-        // Если модем отдал соту для этой SIM — парсим её Type, Band и CID
         if (cell != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && cell is CellInfoNr) {
                 val id = cell.cellIdentity as CellIdentityNr
@@ -145,9 +139,9 @@ class MainActivity : AppCompatActivity() {
                 val dbm = isolatedDbm ?: if (ss.ssRsrp != CellInfo.UNAVAILABLE) ss.ssRsrp else -140
                 val cid = if (id.nci != CellInfo.UNAVAILABLE_LONG) id.nci.toString() else "-"
                 val band = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && id.bands.isNotEmpty()) {
-                    "n" + id.bands.joinToString(",")
+                    id.bands.joinToString(",") { formatNrBandNumber(it) }
                 } else {
-                    earfcnToNrBand(id.nrarfcn)
+                    nrarfcnToNrBand(id.nrarfcn)
                 }
                 return CellDetails(dbm, "5G NR", band, cid)
             }
@@ -157,7 +151,7 @@ class MainActivity : AppCompatActivity() {
                 val dbm = isolatedDbm ?: cell.cellSignalStrength.rsrp
                 val cid = if (id.ci != CellInfo.UNAVAILABLE) id.ci.toString() else "-"
                 val band = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && id.bands.isNotEmpty()) {
-                    "B" + id.bands.joinToString(",")
+                    id.bands.joinToString(",") { formatLteBandNumber(it) }
                 } else {
                     earfcnToLteBand(id.earfcn)
                 }
@@ -168,18 +162,17 @@ class MainActivity : AppCompatActivity() {
                 val id = cell.cellIdentity
                 val dbm = isolatedDbm ?: cell.cellSignalStrength.dbm
                 val cid = if (id.cid != CellInfo.UNAVAILABLE) id.cid.toString() else "-"
-                return CellDetails(dbm, "3G", "UARFCN:${id.uarfcn}", cid)
+                return CellDetails(dbm, "3G", uarfcnTo3gBand(id.uarfcn), cid)
             }
 
             if (cell is CellInfoGsm) {
                 val id = cell.cellIdentity
                 val dbm = isolatedDbm ?: cell.cellSignalStrength.dbm
                 val cid = if (id.cid != CellInfo.UNAVAILABLE) id.cid.toString() else "-"
-                return CellDetails(dbm, "2G", "ARFCN:${id.arfcn}", cid)
+                return CellDetails(dbm, "2G", arfcnTo2gBand(id.arfcn), cid)
             }
         }
 
-        // Если модем скрывает CID/Band для второй SIM, но через dataNetworkType виден тип сети
         val netType = if (ActivityCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
             networkTypeToString(tm.dataNetworkType)
         } else {
@@ -223,12 +216,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Форматирование номера LTE Band с частотой в скобках
+    private fun formatLteBandNumber(band: Int): String {
+        return when (band) {
+            1 -> "B1 (2100)"
+            3 -> "B3 (1800)"
+            7 -> "B7 (2600)"
+            8 -> "B8 (900)"
+            9 -> "B9 (1800)"
+            20 -> "B20 (800)"
+            28 -> "B28 (700)"
+            38 -> "B38 (2600 TDD)"
+            40 -> "B40 (2300 TDD)"
+            else -> "B$band"
+        }
+    }
+
+    // 4G LTE: EARFCN -> Band
     private fun earfcnToLteBand(earfcn: Int): String {
         return when (earfcn) {
             in 0..599 -> "B1 (2100)"
             in 1200..1949 -> "B3 (1800)"
             in 2750..3449 -> "B7 (2600)"
             in 3450..3799 -> "B8 (900)"
+            in 3800..4149 -> "B9 (1800)"
             in 6150..6449 -> "B20 (800)"
             in 9210..9659 -> "B28 (700)"
             in 37750..38249 -> "B38 (2600 TDD)"
@@ -237,14 +248,50 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun earfcnToNrBand(nrarfcn: Int): String {
+    // Форматирование номера 5G NR Band с частотой
+    private fun formatNrBandNumber(band: Int): String {
+        return when (band) {
+            1 -> "n1 (2100)"
+            3 -> "n3 (1800)"
+            7 -> "n7 (2600)"
+            8 -> "n8 (900)"
+            20 -> "n20 (800)"
+            28 -> "n28 (700)"
+            78 -> "n78 (3500)"
+            else -> "n$band"
+        }
+    }
+
+    // 5G NR: NR-ARFCN -> Band
+    private fun nrarfcnToNrBand(nrarfcn: Int): String {
         return when (nrarfcn) {
-            in 422000..434000 -> "n1"
-            in 361000..376000 -> "n3"
-            in 524000..538000 -> "n7"
-            in 151600..160600 -> "n28"
+            in 422000..434000 -> "n1 (2100)"
+            in 361000..376000 -> "n3 (1800)"
+            in 524000..538000 -> "n7 (2600)"
+            in 185000..192000 -> "n8 (900)"
+            in 158200..164200 -> "n20 (800)"
+            in 151600..160600 -> "n28 (700)"
             in 620000..653333 -> "n78 (3500)"
             else -> if (nrarfcn > 0) "NR:$nrarfcn" else "-"
+        }
+    }
+
+    // 3G UMTS/WCDMA: UARFCN -> Band
+    private fun uarfcnTo3gBand(uarfcn: Int): String {
+        return when (uarfcn) {
+            in 10562..10838 -> "B1 (2100)"
+            in 2937..3088 -> "B8 (900)"
+            else -> if (uarfcn > 0) "UARFCN:$uarfcn" else "-"
+        }
+    }
+
+    // 2G GSM: ARFCN -> Band
+    private fun arfcnTo2gBand(arfcn: Int): String {
+        return when (arfcn) {
+            in 0..124, in 955..1023 -> "GSM-900"
+            in 512..885 -> "DCS-1800"
+            in 128..251 -> "GSM-850"
+            else -> if (arfcn >= 0) "ARFCN:$arfcn" else "-"
         }
     }
 
